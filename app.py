@@ -1,8 +1,11 @@
 from collections import defaultdict
+from datetime import datetime
+from io import BytesIO
 import json
 import os
 from dotenv import load_dotenv
 from groq import Groq
+from pypdf import PdfReader
 import streamlit as st
 
 load_dotenv()
@@ -25,7 +28,66 @@ def get_secret_or_env_key() -> str:
     return os.getenv("GROQ_API_KEY", "").strip()
 
 
-# Sidebar for API key & quiz settings
+def extract_uploaded_text(uploaded_file) -> str:
+    """Extract plain text from an uploaded .txt or .pdf file."""
+    if uploaded_file is None:
+        return ""
+    name = uploaded_file.name.lower()
+    raw_bytes = uploaded_file.getvalue()
+
+    if name.endswith(".txt"):
+        return raw_bytes.decode("utf-8", errors="ignore").strip()
+
+    if name.endswith(".pdf"):
+        reader = PdfReader(BytesIO(raw_bytes))
+        pages_text = [page.extract_text() or "" for page in reader.pages]
+        return "\n".join(pages_text).strip()
+
+    return ""
+
+
+def build_results_markdown(
+    quiz_topic: str,
+    level: str,
+    score: int,
+    total: int,
+    accuracy: float,
+    weak_subtopics: list[str],
+    advice: str,
+    questions: list[dict],
+    answers: dict,
+) -> str:
+    lines = [
+        f"# Quiz Results: {quiz_topic}",
+        f"- **Date:** {datetime.now().strftime('%Y-%m-%d %H:%M')}",
+        f"- **Difficulty:** {level}",
+        f"- **Score:** {score} / {total} ({accuracy:.0f}%)",
+        f"- **Weak Areas:** {', '.join(weak_subtopics) if weak_subtopics else 'None'}",
+        "",
+        "## Study Feedback",
+        advice,
+        "",
+        "## Question Review",
+    ]
+    for idx, q in enumerate(questions):
+        chosen = answers.get(idx)
+        correct = q["answer"]
+        subtopic = q.get("subtopic", "General")
+        status = "Correct" if chosen == correct else "Incorrect"
+        lines.extend([
+            f"### Q{idx + 1} [{subtopic}] — {status}",
+            f"- **Question:** {q['question']}",
+            f"- **Your Answer:** {chosen or 'None'}",
+            f"- **Correct Answer:** {correct}",
+            f"- **Explanation:** {q.get('explanation', '')}",
+            "",
+        ])
+    return "\n".join(lines)
+
+
+st.session_state.setdefault("quiz_history", [])
+
+# Sidebar configuration
 with st.sidebar:
     st.header("Configuration")
     sidebar_key = st.text_input(
@@ -37,6 +99,15 @@ with st.sidebar:
     num_questions = st.slider("Number of Questions", min_value=2, max_value=10, value=5)
     difficulty = st.selectbox("Difficulty", ["Easy", "Medium", "Hard"])
 
+    if st.session_state["quiz_history"]:
+        st.divider()
+        st.subheader("Session History")
+        for item in reversed(st.session_state["quiz_history"][-5:]):
+            st.caption(
+                f"{item['topic']} ({item['difficulty']}): "
+                f"{item['score']}/{item['total']} ({item['accuracy']:.0f}%)"
+            )
+
 api_key = sidebar_key.strip() or get_secret_or_env_key()
 
 topic = st.text_input(
@@ -44,10 +115,34 @@ topic = st.text_input(
     placeholder="e.g., Python decorators, World War II, Photosynthesis",
 )
 
+with st.expander("Optional: Generate from Study Notes or PDF/TXT"):
+    pasted_notes = st.text_area(
+        "Paste study notes",
+        height=120,
+        placeholder="Paste notes or paragraphs here to base questions on your own material...",
+    )
+    uploaded_file = st.file_uploader("Or upload a .txt or .pdf file", type=["txt", "pdf"])
 
-def generate_quiz(client: Groq, quiz_topic: str, count: int, level: str) -> list[dict]:
+
+def generate_quiz(
+    client: Groq,
+    quiz_topic: str,
+    count: int,
+    level: str,
+    study_material: str = "",
+    focus_areas: list[str] | None = None,
+) -> list[dict]:
+    material_block = ""
+    if study_material.strip():
+        clipped = study_material.strip()[:6000]
+        material_block = f"\nUse this study material as your primary source:\n\"\"\"\n{clipped}\n\"\"\"\n"
+
+    focus_block = ""
+    if focus_areas:
+        focus_block = f"\nFocus specifically on these weak subtopics: {', '.join(focus_areas)}.\n"
+
     prompt = f"""
-Create {count} {level.lower()} multiple-choice questions about: "{quiz_topic}".
+Create {count} {level.lower()} multiple-choice questions about: "{quiz_topic}".{material_block}{focus_block}
 Each question must include a concise "subtopic" (2-4 words) representing the specific concept tested.
 Return ONLY a valid JSON object with this exact structure:
 {{
@@ -119,23 +214,53 @@ Keep it under 160 words.
     return response.choices[0].message.content.strip()
 
 
+def start_quiz(
+    active_api_key: str,
+    quiz_topic: str,
+    count: int,
+    level: str,
+    study_material: str = "",
+    focus_areas: list[str] | None = None,
+) -> None:
+    if not active_api_key:
+        st.error(
+            "No Groq API key found. Add `GROQ_API_KEY` to Streamlit Secrets or enter one in the sidebar."
+        )
+        return
+
+    effective_topic = quiz_topic.strip() or ("Uploaded Study Material" if study_material.strip() else "")
+    if not effective_topic:
+        st.warning("Please enter a topic or provide study notes/file first.")
+        return
+
+    with st.spinner("Generating your quiz..."):
+        try:
+            groq_client = Groq(api_key=active_api_key)
+            questions = generate_quiz(
+                groq_client,
+                effective_topic,
+                count,
+                level,
+                study_material=study_material,
+                focus_areas=focus_areas,
+            )
+            st.session_state["quiz_topic"] = effective_topic
+            st.session_state["quiz_difficulty"] = level
+            st.session_state["quiz_material"] = study_material
+            st.session_state["quiz_questions"] = questions
+            st.session_state["submitted"] = False
+            st.session_state["history_recorded"] = False
+            st.session_state.pop("weak_area_advice", None)
+        except Exception as exc:
+            st.error(f"Could not generate quiz: {exc}")
+
+
+combined_material = "\n\n".join(
+    part for part in [pasted_notes.strip(), extract_uploaded_text(uploaded_file)] if part
+)
+
 if st.button("Generate Quiz", type="primary"):
-    if not api_key:
-        st.error("No Groq API key found. Add `GROQ_API_KEY` to Streamlit Secrets or enter one in the sidebar.")
-    elif not topic.strip():
-        st.warning("Please enter a topic first.")
-    else:
-        with st.spinner("Generating your quiz..."):
-            try:
-                groq_client = Groq(api_key=api_key)
-                st.session_state["quiz_topic"] = topic.strip()
-                st.session_state["quiz_questions"] = generate_quiz(
-                    groq_client, topic.strip(), num_questions, difficulty
-                )
-                st.session_state["submitted"] = False
-                st.session_state.pop("weak_area_advice", None)
-            except Exception as exc:
-                st.error(f"Could not generate quiz: {exc}")
+    start_quiz(api_key, topic, num_questions, difficulty, study_material=combined_material)
 
 # Render active quiz
 if "quiz_questions" in st.session_state:
@@ -166,6 +291,8 @@ if st.session_state.get("submitted"):
     questions = st.session_state.get("quiz_questions", [])
     saved_answers = st.session_state.get("user_answers", {})
     active_topic = st.session_state.get("quiz_topic", topic.strip() or "General")
+    active_level = st.session_state.get("quiz_difficulty", difficulty)
+    active_material = st.session_state.get("quiz_material", "")
 
     score = 0
     missed_items = []
@@ -184,11 +311,23 @@ if st.session_state.get("submitted"):
             missed_items.append({**q, "chosen": chosen})
 
     accuracy = (score / len(questions) * 100) if questions else 0.0
-    weak_subtopics = [
-        f"{name} ({stats['correct']}/{stats['total']})"
-        for name, stats in subtopic_stats.items()
-        if stats["correct"] < stats["total"]
+    weak_subtopic_names = [
+        name for name, stats in subtopic_stats.items() if stats["correct"] < stats["total"]
     ]
+    weak_subtopics_display = [
+        f"{name} ({subtopic_stats[name]['correct']}/{subtopic_stats[name]['total']})"
+        for name in weak_subtopic_names
+    ]
+
+    if not st.session_state.get("history_recorded") and questions:
+        st.session_state["quiz_history"].append({
+            "topic": active_topic,
+            "difficulty": active_level,
+            "score": score,
+            "total": len(questions),
+            "accuracy": accuracy,
+        })
+        st.session_state["history_recorded"] = True
 
     st.divider()
     st.header("📊 Quiz Results")
@@ -196,7 +335,7 @@ if st.session_state.get("submitted"):
     col1, col2, col3 = st.columns(3)
     col1.metric("Score", f"{score} / {len(questions)}")
     col2.metric("Accuracy", f"{accuracy:.0f}%")
-    col3.metric("Weak Areas", len(weak_subtopics))
+    col3.metric("Weak Areas", len(weak_subtopics_display))
 
     if accuracy >= 80:
         st.success("Strong performance! You have a solid grasp of most of this material.")
@@ -206,8 +345,9 @@ if st.session_state.get("submitted"):
         st.error("Tough round—focus on the weak areas below before retaking.")
 
     st.subheader("🎯 Weak Areas to Focus On")
-    if weak_subtopics:
-        st.write("**Concepts with missed questions:** " + ", ".join(weak_subtopics))
+    advice_text = ""
+    if weak_subtopics_display:
+        st.write("**Concepts with missed questions:** " + ", ".join(weak_subtopics_display))
         if "weak_area_advice" not in st.session_state and api_key:
             with st.spinner("Analyzing your weak areas..."):
                 try:
@@ -218,10 +358,41 @@ if st.session_state.get("submitted"):
                 except Exception as exc:
                     st.session_state["weak_area_advice"] = f"Could not generate study tips: {exc}"
 
-        if "weak_area_advice" in st.session_state:
-            st.info(st.session_state["weak_area_advice"])
+        advice_text = st.session_state.get("weak_area_advice", "")
+        if advice_text:
+            st.info(advice_text)
+
+        if st.button("Practice Weak Areas"):
+            start_quiz(
+                api_key,
+                active_topic,
+                num_questions,
+                active_level,
+                study_material=active_material,
+                focus_areas=weak_subtopic_names,
+            )
+            st.rerun()
     else:
-        st.success("No weak areas found—100% accuracy across all concepts.")
+        advice_text = "No weak areas found—100% accuracy across all concepts."
+        st.success(advice_text)
+
+    report_md = build_results_markdown(
+        quiz_topic=active_topic,
+        level=active_level,
+        score=score,
+        total=len(questions),
+        accuracy=accuracy,
+        weak_subtopics=weak_subtopics_display,
+        advice=advice_text,
+        questions=questions,
+        answers=saved_answers,
+    )
+    st.download_button(
+        label="Download Results (Markdown)",
+        data=report_md,
+        file_name=f"{active_topic.lower().replace(' ', '_')}_quiz_results.md",
+        mime="text/markdown",
+    )
 
     st.subheader("📝 Question-by-Question Review")
     for idx, q in enumerate(questions):
