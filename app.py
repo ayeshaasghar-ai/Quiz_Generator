@@ -6,7 +6,7 @@ from groq import Groq
 
 load_dotenv()
 
-MODEL_NAME = "llama-3.3-70b-versatile"
+MODEL_NAME = "openai/gpt-oss-120b"
 
 st.set_page_config(page_title="AI Quiz Generator", page_icon="🧠", layout="centered")
 st.title("🧠 AI Quiz Generator")
@@ -25,7 +25,10 @@ with st.sidebar:
     num_questions = st.slider("Number of Questions", min_value=2, max_value=10, value=5)
     difficulty = st.selectbox("Difficulty", ["Easy", "Medium", "Hard"])
 
-topic = st.text_input("Enter a quiz topic", placeholder="e.g., Python decorators, World War II, Photosynthesis")
+topic = st.text_input(
+    "Enter a quiz topic",
+    placeholder="e.g., Python decorators, World War II, Photosynthesis",
+)
 
 
 def generate_quiz(client: Groq, quiz_topic: str, count: int, level: str) -> list[dict]:
