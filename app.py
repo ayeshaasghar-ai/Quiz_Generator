@@ -3,6 +3,7 @@ from datetime import datetime
 from io import BytesIO
 import json
 import os
+import time
 from dotenv import load_dotenv
 from groq import Groq
 from pypdf import PdfReader
@@ -13,8 +14,38 @@ load_dotenv()
 MODEL_NAME = "openai/gpt-oss-120b"
 
 st.set_page_config(page_title="AI Quiz Generator", page_icon="🧠", layout="centered")
-st.title("🧠 AI Quiz Generator")
-st.caption(f"Powered by Groq (`{MODEL_NAME}`)")
+
+# Subtle styling for a cleaner, card-based look
+st.markdown(
+    """
+    <style>
+    .block-container {
+        padding-top: 2rem;
+        padding-bottom: 3rem;
+        max-width: 740px;
+    }
+    .share-card {
+        background: linear-gradient(135deg, #1e293b 0%, #0f172a 100%);
+        color: #f8fafc;
+        padding: 1.5rem;
+        border-radius: 14px;
+        border: 1px solid #334155;
+        margin: 0.75rem 0 1rem 0;
+    }
+    .share-card h3 {
+        margin: 0 0 0.4rem 0;
+        color: #38bdf8;
+        font-size: 1.25rem;
+    }
+    .share-card p {
+        margin: 0.25rem 0;
+        font-size: 0.95rem;
+        color: #e2e8f0;
+    }
+    </style>
+    """,
+    unsafe_allow_html=True,
+)
 
 
 def get_secret_or_env_key() -> str:
@@ -46,12 +77,50 @@ def extract_uploaded_text(uploaded_file) -> str:
     return ""
 
 
+def format_duration(seconds: float) -> str:
+    total_sec = max(0, int(round(seconds)))
+    mins, secs = divmod(total_sec, 60)
+    return f"{mins}m {secs:02d}s" if mins else f"{secs}s"
+
+
+def get_badge(accuracy: float) -> tuple[str, str]:
+    if accuracy >= 90:
+        return "🏆 Master", "Outstanding mastery!"
+    if accuracy >= 75:
+        return "🌟 Sharp", "Great command of the topic."
+    if accuracy >= 50:
+        return "📈 Rising", "Solid foundation—review weak areas to level up."
+    return "🌱 Learner", "Good warm-up—practice the weak concepts below."
+
+
+def build_share_text(
+    quiz_topic: str,
+    level: str,
+    score: int,
+    total: int,
+    accuracy: float,
+    duration_str: str,
+    badge: str,
+    weak_subtopics: list[str],
+) -> str:
+    weak_line = ", ".join(weak_subtopics) if weak_subtopics else "None (100% clean sweep!)"
+    return (
+        f"🧠 AI Quiz Generator — Score Card\n"
+        f"Topic: {quiz_topic} ({level})\n"
+        f"Rank: {badge}\n"
+        f"Score: {score}/{total} ({accuracy:.0f}%)\n"
+        f"Time: {duration_str}\n"
+        f"Focus Areas: {weak_line}"
+    )
+
+
 def build_results_markdown(
     quiz_topic: str,
     level: str,
     score: int,
     total: int,
     accuracy: float,
+    duration_str: str,
     weak_subtopics: list[str],
     advice: str,
     questions: list[dict],
@@ -62,6 +131,7 @@ def build_results_markdown(
         f"- **Date:** {datetime.now().strftime('%Y-%m-%d %H:%M')}",
         f"- **Difficulty:** {level}",
         f"- **Score:** {score} / {total} ({accuracy:.0f}%)",
+        f"- **Time Taken:** {duration_str}",
         f"- **Weak Areas:** {', '.join(weak_subtopics) if weak_subtopics else 'None'}",
         "",
         "## Study Feedback",
@@ -85,45 +155,6 @@ def build_results_markdown(
     return "\n".join(lines)
 
 
-st.session_state.setdefault("quiz_history", [])
-
-# Sidebar configuration
-with st.sidebar:
-    st.header("Configuration")
-    sidebar_key = st.text_input(
-        "Groq API Key (optional)",
-        value="",
-        type="password",
-        help="Leave blank to use the app's configured key, or enter your own key from console.groq.com.",
-    )
-    num_questions = st.slider("Number of Questions", min_value=2, max_value=10, value=5)
-    difficulty = st.selectbox("Difficulty", ["Easy", "Medium", "Hard"])
-
-    if st.session_state["quiz_history"]:
-        st.divider()
-        st.subheader("Session History")
-        for item in reversed(st.session_state["quiz_history"][-5:]):
-            st.caption(
-                f"{item['topic']} ({item['difficulty']}): "
-                f"{item['score']}/{item['total']} ({item['accuracy']:.0f}%)"
-            )
-
-api_key = sidebar_key.strip() or get_secret_or_env_key()
-
-topic = st.text_input(
-    "Enter a quiz topic",
-    placeholder="e.g., Python decorators, World War II, Photosynthesis",
-)
-
-with st.expander("Optional: Generate from Study Notes or PDF/TXT"):
-    pasted_notes = st.text_area(
-        "Paste study notes",
-        height=120,
-        placeholder="Paste notes or paragraphs here to base questions on your own material...",
-    )
-    uploaded_file = st.file_uploader("Or upload a .txt or .pdf file", type=["txt", "pdf"])
-
-
 def generate_quiz(
     client: Groq,
     quiz_topic: str,
@@ -135,7 +166,7 @@ def generate_quiz(
     material_block = ""
     if study_material.strip():
         clipped = study_material.strip()[:6000]
-        material_block = f"\nUse this study material as your primary source:\n\"\"\"\n{clipped}\n\"\"\"\n"
+        material_block = f'\nUse this study material as your primary source:\n"""\n{clipped}\n"""\n'
 
     focus_block = ""
     if focus_areas:
@@ -182,8 +213,7 @@ def analyze_weak_areas(
 ) -> str:
     if not missed_items:
         return (
-            "You answered every question right. No weak areas detected on this quiz—"
-            "try increasing the difficulty or question count."
+            "Clean sweep! You answered every question right—try a harder difficulty or a new topic."
         )
 
     missed_summary = "\n".join(
@@ -201,7 +231,7 @@ Missed questions:
 Provide a concise, encouraging study feedback summary with:
 1. Key weak areas / concepts to review.
 2. A short actionable tip on how to study those specific concepts next.
-Keep it under 160 words.
+Keep it under 150 words.
 """
     response = client.chat.completions.create(
         model=MODEL_NAME,
@@ -219,6 +249,7 @@ def start_quiz(
     quiz_topic: str,
     count: int,
     level: str,
+    time_limit_mins: int,
     study_material: str = "",
     focus_areas: list[str] | None = None,
 ) -> None:
@@ -228,12 +259,12 @@ def start_quiz(
         )
         return
 
-    effective_topic = quiz_topic.strip() or ("Uploaded Study Material" if study_material.strip() else "")
+    effective_topic = quiz_topic.strip() or ("Study Notes Quiz" if study_material.strip() else "")
     if not effective_topic:
-        st.warning("Please enter a topic or provide study notes/file first.")
+        st.warning("Enter a topic or add study notes/PDF first.")
         return
 
-    with st.spinner("Generating your quiz..."):
+    with st.spinner("Crafting your quiz..."):
         try:
             groq_client = Groq(api_key=active_api_key)
             questions = generate_quiz(
@@ -248,6 +279,9 @@ def start_quiz(
             st.session_state["quiz_difficulty"] = level
             st.session_state["quiz_material"] = study_material
             st.session_state["quiz_questions"] = questions
+            st.session_state["quiz_start_time"] = time.time()
+            st.session_state["quiz_time_limit"] = time_limit_mins * 60
+            st.session_state["quiz_elapsed"] = None
             st.session_state["submitted"] = False
             st.session_state["history_recorded"] = False
             st.session_state.pop("weak_area_advice", None)
@@ -255,44 +289,126 @@ def start_quiz(
             st.error(f"Could not generate quiz: {exc}")
 
 
-combined_material = "\n\n".join(
-    part for part in [pasted_notes.strip(), extract_uploaded_text(uploaded_file)] if part
-)
+st.session_state.setdefault("quiz_history", [])
 
-if st.button("Generate Quiz", type="primary"):
-    start_quiz(api_key, topic, num_questions, difficulty, study_material=combined_material)
+# Header
+st.title("🧠 AI Quiz Generator")
+st.caption("Generate instant quizzes on any topic or study notes, track your pace, and master weak areas.")
 
-# Render active quiz
-if "quiz_questions" in st.session_state:
+# Clean Sidebar
+with st.sidebar:
+    st.header("⚙️ Quiz Settings")
+    num_questions = st.slider("Questions", min_value=2, max_value=10, value=5)
+    difficulty = st.selectbox("Difficulty", ["Easy", "Medium", "Hard"], index=1)
+    time_limit_mins = st.selectbox(
+        "Target Timer",
+        options=[0, 2, 5, 10, 15],
+        index=2,
+        format_func=lambda m: "No limit (stopwatch)" if m == 0 else f"{m} minutes",
+    )
+
+    with st.expander("🔑 Custom API Key (Optional)"):
+        sidebar_key = st.text_input(
+            "Groq API Key",
+            value="",
+            type="password",
+            help="Leave empty to use the app's built-in key.",
+        )
+
+    if st.session_state["quiz_history"]:
+        st.divider()
+        st.subheader("📜 Recent Runs")
+        for item in reversed(st.session_state["quiz_history"][-5:]):
+            st.caption(
+                f"**{item['topic']}** ({item['difficulty']}) — "
+                f"{item['score']}/{item['total']} ({item['accuracy']:.0f}%) · {item['time']}"
+            )
+
+api_key = sidebar_key.strip() or get_secret_or_env_key()
+
+# Setup Card
+with st.container(border=True):
+    topic = st.text_input(
+        "What do you want to be quizzed on?",
+        placeholder="e.g., Python decorators, Photosynthesis, World War II",
+    )
+    with st.expander("📄 Add Study Notes or Upload PDF/TXT (Optional)"):
+        pasted_notes = st.text_area(
+            "Paste study notes",
+            height=110,
+            placeholder="Paste text here to generate questions directly from your notes...",
+        )
+        uploaded_file = st.file_uploader("Upload a .txt or .pdf file", type=["txt", "pdf"])
+
+    combined_material = "\n\n".join(
+        part for part in [pasted_notes.strip(), extract_uploaded_text(uploaded_file)] if part
+    )
+
+    if st.button("✨ Generate Quiz", type="primary", use_container_width=True):
+        start_quiz(
+            api_key,
+            topic,
+            num_questions,
+            difficulty,
+            time_limit_mins,
+            study_material=combined_material,
+        )
+
+# Active Quiz View
+if "quiz_questions" in st.session_state and not st.session_state.get("submitted"):
     questions = st.session_state["quiz_questions"]
-    user_answers = {}
+    start_ts = st.session_state.get("quiz_start_time", time.time())
+    limit_sec = st.session_state.get("quiz_time_limit", 0)
+    elapsed_now = time.time() - start_ts
 
+    if limit_sec > 0:
+        remaining = max(0, limit_sec - elapsed_now)
+        if remaining > 0:
+            st.info(
+                f"⏱️ **Timer active:** Started {format_duration(elapsed_now)} ago · "
+                f"Target limit: **{format_duration(limit_sec)}** (submit before time runs out!)"
+            )
+        else:
+            st.warning(
+                f"⏰ **Target time reached** ({format_duration(limit_sec)}). "
+                "Finish your choices and submit below!"
+            )
+    else:
+        st.info(f"⏱️ **Stopwatch running:** {format_duration(elapsed_now)} elapsed")
+
+    user_answers = {}
     with st.form("quiz_form"):
         for idx, q in enumerate(questions):
-            subtopic_label = q.get("subtopic", "General")
-            st.caption(f"Concept: {subtopic_label}")
-            st.subheader(f"Q{idx + 1}. {q['question']}")
-            user_answers[idx] = st.radio(
-                "Choose an answer:",
-                options=q["options"],
-                key=f"q_{idx}",
-                index=None,
-            )
-            st.divider()
+            with st.container(border=True):
+                st.caption(f"Question {idx + 1} of {len(questions)} · {q.get('subtopic', 'General')}")
+                st.markdown(f"**{q['question']}**")
+                user_answers[idx] = st.radio(
+                    "Select an option:",
+                    options=q["options"],
+                    key=f"q_{idx}",
+                    index=None,
+                    label_visibility="collapsed",
+                )
 
-        submitted = st.form_submit_button("Submit Answers")
+        submitted = st.form_submit_button("✅ Submit Quiz", type="primary", use_container_width=True)
         if submitted:
             st.session_state["submitted"] = True
             st.session_state["user_answers"] = user_answers
+            st.session_state["quiz_elapsed"] = time.time() - start_ts
             st.session_state.pop("weak_area_advice", None)
+            st.rerun()
 
-# Show final results and weak areas after submission
+# Results & Shareable Card View
 if st.session_state.get("submitted"):
     questions = st.session_state.get("quiz_questions", [])
     saved_answers = st.session_state.get("user_answers", {})
-    active_topic = st.session_state.get("quiz_topic", topic.strip() or "General")
+    active_topic = st.session_state.get("quiz_topic", "General")
     active_level = st.session_state.get("quiz_difficulty", difficulty)
     active_material = st.session_state.get("quiz_material", "")
+    elapsed_sec = st.session_state.get("quiz_elapsed") or 0.0
+    limit_sec = st.session_state.get("quiz_time_limit", 0)
+    duration_str = format_duration(elapsed_sec)
+    within_limit = limit_sec == 0 or elapsed_sec <= limit_sec
 
     score = 0
     missed_items = []
@@ -311,6 +427,8 @@ if st.session_state.get("submitted"):
             missed_items.append({**q, "chosen": chosen})
 
     accuracy = (score / len(questions) * 100) if questions else 0.0
+    badge, badge_msg = get_badge(accuracy)
+
     weak_subtopic_names = [
         name for name, stats in subtopic_stats.items() if stats["correct"] < stats["total"]
     ]
@@ -326,30 +444,56 @@ if st.session_state.get("submitted"):
             "score": score,
             "total": len(questions),
             "accuracy": accuracy,
+            "time": duration_str,
         })
         st.session_state["history_recorded"] = True
 
-    st.divider()
     st.header("📊 Quiz Results")
 
-    col1, col2, col3 = st.columns(3)
-    col1.metric("Score", f"{score} / {len(questions)}")
-    col2.metric("Accuracy", f"{accuracy:.0f}%")
-    col3.metric("Weak Areas", len(weak_subtopics_display))
+    # Metrics Row
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("Score", f"{score}/{len(questions)}")
+    c2.metric("Accuracy", f"{accuracy:.0f}%")
+    c3.metric("Time", duration_str, delta="On time" if within_limit else "Over limit")
+    c4.metric("Rank", badge.split()[1])
 
-    if accuracy >= 80:
-        st.success("Strong performance! You have a solid grasp of most of this material.")
-    elif accuracy >= 50:
-        st.warning("Decent start—reviewing your missed concepts will boost your score quickly.")
-    else:
-        st.error("Tough round—focus on the weak areas below before retaking.")
+    # Shareable Summary Card
+    weak_card_text = (
+        ", ".join(weak_subtopics_display) if weak_subtopics_display else "None — 100% mastery!"
+    )
+    st.markdown(
+        f"""
+        <div class="share-card">
+            <h3>{badge} · {active_topic}</h3>
+            <p><strong>Score:</strong> {score}/{len(questions)} ({accuracy:.0f}%) &nbsp;|&nbsp;
+               <strong>Difficulty:</strong> {active_level} &nbsp;|&nbsp;
+               <strong>Time:</strong> {duration_str}</p>
+            <p><strong>Focus Areas:</strong> {weak_card_text}</p>
+            <p style="color:#94a3b8; font-size:0.85rem; margin-top:0.5rem;">{badge_msg}</p>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
 
-    st.subheader("🎯 Weak Areas to Focus On")
+    with st.expander("📋 Copy Shareable Text Card"):
+        share_text = build_share_text(
+            active_topic,
+            active_level,
+            score,
+            len(questions),
+            accuracy,
+            duration_str,
+            badge,
+            weak_subtopics_display,
+        )
+        st.code(share_text, language=None)
+
+    # Weak Areas & Study Advice
+    st.subheader("🎯 Weak Areas & Study Plan")
     advice_text = ""
     if weak_subtopics_display:
-        st.write("**Concepts with missed questions:** " + ", ".join(weak_subtopics_display))
         if "weak_area_advice" not in st.session_state and api_key:
-            with st.spinner("Analyzing your weak areas..."):
+            with st.spinner("Diagnosing weak areas..."):
                 try:
                     groq_client = Groq(api_key=api_key)
                     st.session_state["weak_area_advice"] = analyze_weak_areas(
@@ -361,48 +505,63 @@ if st.session_state.get("submitted"):
         advice_text = st.session_state.get("weak_area_advice", "")
         if advice_text:
             st.info(advice_text)
-
-        if st.button("Practice Weak Areas"):
-            start_quiz(
-                api_key,
-                active_topic,
-                num_questions,
-                active_level,
-                study_material=active_material,
-                focus_areas=weak_subtopic_names,
-            )
-            st.rerun()
     else:
-        advice_text = "No weak areas found—100% accuracy across all concepts."
+        advice_text = "No weak areas detected—100% accuracy across all concepts!"
         st.success(advice_text)
 
+    # Action Buttons Row
     report_md = build_results_markdown(
         quiz_topic=active_topic,
         level=active_level,
         score=score,
         total=len(questions),
         accuracy=accuracy,
+        duration_str=duration_str,
         weak_subtopics=weak_subtopics_display,
         advice=advice_text,
         questions=questions,
         answers=saved_answers,
     )
-    st.download_button(
-        label="Download Results (Markdown)",
-        data=report_md,
-        file_name=f"{active_topic.lower().replace(' ', '_')}_quiz_results.md",
-        mime="text/markdown",
-    )
 
-    st.subheader("📝 Question-by-Question Review")
+    btn_col1, btn_col2 = st.columns(2)
+    with btn_col1:
+        st.download_button(
+            label="⬇️ Download Study Report (.md)",
+            data=report_md,
+            file_name=f"{active_topic.lower().replace(' ', '_')}_results.md",
+            mime="text/markdown",
+            use_container_width=True,
+        )
+    with btn_col2:
+        if weak_subtopic_names:
+            if st.button("🔁 Practice Weak Areas", type="primary", use_container_width=True):
+                start_quiz(
+                    api_key,
+                    active_topic,
+                    num_questions,
+                    active_level,
+                    time_limit_mins,
+                    study_material=active_material,
+                    focus_areas=weak_subtopic_names,
+                )
+                st.rerun()
+        else:
+            if st.button("🆕 Start New Quiz", type="primary", use_container_width=True):
+                st.session_state.pop("quiz_questions", None)
+                st.session_state["submitted"] = False
+                st.rerun()
+
+    # Question-by-Question Review
+    st.subheader("📝 Question Review")
     for idx, q in enumerate(questions):
         chosen = saved_answers.get(idx)
         correct = q["answer"]
         subtopic = q.get("subtopic", "General")
-        if chosen == correct:
-            st.success(f"Q{idx + 1} [{subtopic}]: Correct — {correct}")
-        else:
-            st.error(
-                f"Q{idx + 1} [{subtopic}]: Your answer: {chosen or 'None'} | Correct: {correct}"
-            )
-        st.caption(f"Explanation: {q.get('explanation', '')}")
+        with st.container(border=True):
+            if chosen == correct:
+                st.success(f"Q{idx + 1} · {subtopic} — Correct ({correct})")
+            else:
+                st.error(
+                    f"Q{idx + 1} · {subtopic} — Your answer: {chosen or 'None'} | Correct: {correct}"
+                )
+            st.caption(f"💡 {q.get('explanation', '')}")
