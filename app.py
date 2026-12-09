@@ -1,9 +1,9 @@
+from collections import defaultdict
 import json
 import os
-from collections import defaultdict
-import streamlit as st
 from dotenv import load_dotenv
 from groq import Groq
+import streamlit as st
 
 load_dotenv()
 
@@ -13,18 +13,31 @@ st.set_page_config(page_title="AI Quiz Generator", page_icon="🧠", layout="cen
 st.title("🧠 AI Quiz Generator")
 st.caption(f"Powered by Groq (`{MODEL_NAME}`)")
 
+
+def get_secret_or_env_key() -> str:
+    """Read GROQ_API_KEY from Streamlit secrets first, then environment variables."""
+    try:
+        secret_key = st.secrets.get("GROQ_API_KEY", "")
+        if secret_key:
+            return str(secret_key).strip()
+    except Exception:
+        pass
+    return os.getenv("GROQ_API_KEY", "").strip()
+
+
 # Sidebar for API key & quiz settings
 with st.sidebar:
     st.header("Configuration")
-    env_key = os.getenv("GROQ_API_KEY", "")
-    api_key = st.text_input(
-        "Groq API Key",
-        value=env_key,
+    sidebar_key = st.text_input(
+        "Groq API Key (optional)",
+        value="",
         type="password",
-        help="Get a free API key from console.groq.com",
+        help="Leave blank to use the app's configured key, or enter your own key from console.groq.com.",
     )
     num_questions = st.slider("Number of Questions", min_value=2, max_value=10, value=5)
     difficulty = st.selectbox("Difficulty", ["Easy", "Medium", "Hard"])
+
+api_key = sidebar_key.strip() or get_secret_or_env_key()
 
 topic = st.text_input(
     "Enter a quiz topic",
@@ -73,7 +86,10 @@ def analyze_weak_areas(
     client: Groq, quiz_topic: str, missed_items: list[dict], total_questions: int, score: int
 ) -> str:
     if not missed_items:
-        return "You answered every question right. No weak areas detected on this quiz—try increasing the difficulty or question count."
+        return (
+            "You answered every question right. No weak areas detected on this quiz—"
+            "try increasing the difficulty or question count."
+        )
 
     missed_summary = "\n".join(
         f"- Subtopic: {item.get('subtopic', 'General')} | Question: {item['question']} | "
@@ -105,7 +121,7 @@ Keep it under 160 words.
 
 if st.button("Generate Quiz", type="primary"):
     if not api_key:
-        st.error("Please enter your `GROQ_API_KEY` in the sidebar or set it in a `.env` file.")
+        st.error("No Groq API key found. Add `GROQ_API_KEY` to Streamlit Secrets or enter one in the sidebar.")
     elif not topic.strip():
         st.warning("Please enter a topic first.")
     else:
