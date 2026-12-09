@@ -15,7 +15,6 @@ MODEL_NAME = "openai/gpt-oss-120b"
 
 st.set_page_config(page_title="AI Quiz Generator", page_icon="🧠", layout="centered")
 
-# Subtle styling for a cleaner, card-based look
 st.markdown(
     """
     <style>
@@ -105,7 +104,7 @@ def build_share_text(
 ) -> str:
     weak_line = ", ".join(weak_subtopics) if weak_subtopics else "None (100% clean sweep!)"
     return (
-        f"🧠 AI Quiz Generator — Score Card\n"
+        "🧠 AI Quiz Generator — Score Card\n"
         f"Topic: {quiz_topic} ({level})\n"
         f"Rank: {badge}\n"
         f"Score: {score}/{total} ({accuracy:.0f}%)\n"
@@ -289,11 +288,33 @@ def start_quiz(
             st.error(f"Could not generate quiz: {exc}")
 
 
+@st.fragment(run_every=1)
+def top_countdown_banner(started_at: float, time_limit: int) -> None:
+    elapsed = max(0.0, time.time() - started_at)
+    if time_limit > 0:
+        remaining = max(0, int(time_limit - elapsed))
+        mins, secs = divmod(remaining, 60)
+        clock_str = f"{mins:02d}:{secs:02d}"
+        if remaining > 30:
+            st.info(f"⏳ **Time Remaining:** `{clock_str}`")
+        elif remaining > 0:
+            st.warning(f"⚠️ **Hurry! Time Remaining:** `{clock_str}`")
+        else:
+            st.error(
+                "⏰ **Time's up!** You can still click **Submit Quiz** below to see your results."
+            )
+    else:
+        mins, secs = divmod(int(elapsed), 60)
+        st.info(f"⏱️ **Elapsed Time:** `{mins:02d}:{secs:02d}`")
+
+
 st.session_state.setdefault("quiz_history", [])
 
 # Header
 st.title("🧠 AI Quiz Generator")
-st.caption("Generate instant quizzes on any topic or study notes, track your pace, and master weak areas.")
+st.caption(
+    "Generate instant quizzes on any topic or study notes, track your pace, and master weak areas."
+)
 
 # Clean Sidebar
 with st.sidebar:
@@ -319,10 +340,15 @@ with st.sidebar:
         st.divider()
         st.subheader("📜 Recent Runs")
         for item in reversed(st.session_state["quiz_history"][-5:]):
+            time_label = f" · {item['time']}" if item.get("time") else ""
             st.caption(
-                f"**{item['topic']}** ({item['difficulty']}) — "
-                f"{item['score']}/{item['total']} ({item['accuracy']:.0f}%) · {item['time']}"
+                f"**{item.get('topic', 'Quiz')}** ({item.get('difficulty', 'Medium')}) — "
+                f"{item.get('score', 0)}/{item.get('total', 0)} "
+                f"({item.get('accuracy', 0):.0f}%){time_label}"
             )
+        if st.button("🗑️ Clear History", use_container_width=True):
+            st.session_state["quiz_history"] = []
+            st.rerun()
 
 api_key = sidebar_key.strip() or get_secret_or_env_key()
 
@@ -359,22 +385,8 @@ if "quiz_questions" in st.session_state and not st.session_state.get("submitted"
     questions = st.session_state["quiz_questions"]
     start_ts = st.session_state.get("quiz_start_time", time.time())
     limit_sec = st.session_state.get("quiz_time_limit", 0)
-    elapsed_now = time.time() - start_ts
 
-    if limit_sec > 0:
-        remaining = max(0, limit_sec - elapsed_now)
-        if remaining > 0:
-            st.info(
-                f"⏱️ **Timer active:** Started {format_duration(elapsed_now)} ago · "
-                f"Target limit: **{format_duration(limit_sec)}** (submit before time runs out!)"
-            )
-        else:
-            st.warning(
-                f"⏰ **Target time reached** ({format_duration(limit_sec)}). "
-                "Finish your choices and submit below!"
-            )
-    else:
-        st.info(f"⏱️ **Stopwatch running:** {format_duration(elapsed_now)} elapsed")
+    top_countdown_banner(start_ts, limit_sec)
 
     user_answers = {}
     with st.form("quiz_form"):
@@ -450,14 +462,12 @@ if st.session_state.get("submitted"):
 
     st.header("📊 Quiz Results")
 
-    # Metrics Row
     c1, c2, c3, c4 = st.columns(4)
     c1.metric("Score", f"{score}/{len(questions)}")
     c2.metric("Accuracy", f"{accuracy:.0f}%")
     c3.metric("Time", duration_str, delta="On time" if within_limit else "Over limit")
     c4.metric("Rank", badge.split()[1])
 
-    # Shareable Summary Card
     weak_card_text = (
         ", ".join(weak_subtopics_display) if weak_subtopics_display else "None — 100% mastery!"
     )
@@ -488,7 +498,6 @@ if st.session_state.get("submitted"):
         )
         st.code(share_text, language=None)
 
-    # Weak Areas & Study Advice
     st.subheader("🎯 Weak Areas & Study Plan")
     advice_text = ""
     if weak_subtopics_display:
@@ -509,7 +518,6 @@ if st.session_state.get("submitted"):
         advice_text = "No weak areas detected—100% accuracy across all concepts!"
         st.success(advice_text)
 
-    # Action Buttons Row
     report_md = build_results_markdown(
         quiz_topic=active_topic,
         level=active_level,
@@ -551,7 +559,6 @@ if st.session_state.get("submitted"):
                 st.session_state["submitted"] = False
                 st.rerun()
 
-    # Question-by-Question Review
     st.subheader("📝 Question Review")
     for idx, q in enumerate(questions):
         chosen = saved_answers.get(idx)
